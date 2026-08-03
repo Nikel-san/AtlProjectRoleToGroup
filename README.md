@@ -16,8 +16,13 @@ This script connects to a Jira Cloud site, resolves the requested project role, 
 The script supports the following environment variables as fallbacks for command-line arguments:
 
 - `ATLASSIAN_SITE` - Atlassian site URL, for example `https://your-site.atlassian.net`
-- `ATLASSIAN_USER` - Jira API user email
-- `ATLASSIAN_TOKEN` - Jira API token
+- `JIRA_EMAIL` - Jira API user email
+- `JIRA_PAT` - Jira API token
+
+Legacy fallback names are also accepted:
+
+- `ATLASSIAN_USER`
+- `ATLASSIAN_TOKEN`
 
 ## Usage
 
@@ -35,9 +40,9 @@ python AtlProjectRoleToGroup.py -p ABC -r "Developers" -g "jira-abc-developers" 
 
 ## Options
 
-- `-s`, `--site` : Atlassian site URL, for example `https://example.atlassian.net`
-- `-u`, `--user` : Jira API user email (or `ATLASSIAN_USER`)
-- `-t`, `--token` : Jira API token (or `ATLASSIAN_TOKEN`)
+- `-s`, `--site` : Atlassian site URL (env: `ATLASSIAN_SITE`)
+- `-u`, `--user` : Jira API user email (env: `JIRA_EMAIL`, legacy `ATLASSIAN_USER`)
+- `-t`, `--token` : Jira API token (env: `JIRA_PAT`, legacy `ATLASSIAN_TOKEN`)
 - `-p`, `--project` : Project key to target
 - `-r`, `--role` : Project role name to migrate
 - `-g`, `--group` : Target group name to add users to

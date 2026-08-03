@@ -49,6 +49,18 @@ def normalize_site(site: str) -> str:
     return normalized
 
 
+def pick_setting(cli_value: str | None, *env_names: str) -> str | None:
+    if cli_value is not None and str(cli_value).strip():
+        return str(cli_value).strip()
+
+    for env_name in env_names:
+        env_value = os.getenv(env_name)
+        if env_value is not None and str(env_value).strip():
+            return str(env_value).strip()
+
+    return None
+
+
 def request_with_retries(method: str, url: str, **kwargs: Any) -> requests.Response:
     session = requests.Session()
     adapter = requests.adapters.HTTPAdapter(max_retries=3)
@@ -76,9 +88,9 @@ def get_available_filename(output_dir: Path, filename: str) -> Path:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Migrate direct Jira role assignments to a group-based assignment")
-    parser.add_argument("-s", "--site", default=os.getenv("ATLASSIAN_SITE"), help="Atlassian site URL")
-    parser.add_argument("-u", "--user", default=os.getenv("ATLASSIAN_USER"), help="API user email")
-    parser.add_argument("-t", "--token", default=os.getenv("ATLASSIAN_TOKEN"), help="API token")
+    parser.add_argument("-s", "--site", default=None, help="Atlassian site URL (env: ATLASSIAN_SITE)")
+    parser.add_argument("-u", "--user", default=None, help="API user email (env: JIRA_EMAIL, legacy ATLASSIAN_USER)")
+    parser.add_argument("-t", "--token", default=None, help="API token (env: JIRA_PAT, legacy ATLASSIAN_TOKEN)")
     parser.add_argument("-p", "--project", required=True, help="Project key")
     parser.add_argument("-r", "--role", required=True, help="Role name")
     parser.add_argument("-g", "--group", help="Target group name")
@@ -204,12 +216,23 @@ def remove_user_from_role(site: str, user: str, token: str, project_key: str, ro
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if not args.site or not args.user or not args.token:
-        error("Site, user, and token are required. Provide them via flags or environment variables.")
-        return 2
 
     try:
-        site = normalize_site(args.site)
+        site_value = pick_setting(args.site, "ATLASSIAN_SITE")
+        user_value = pick_setting(args.user, "JIRA_EMAIL", "ATLASSIAN_USER")
+        token_value = pick_setting(args.token, "JIRA_PAT", "ATLASSIAN_TOKEN")
+
+        if not site_value:
+            error("Site is required. Provide it via --site or ATLASSIAN_SITE.")
+            return 2
+        if not user_value:
+            error("User is required. Provide it via --user or JIRA_EMAIL (legacy ATLASSIAN_USER).")
+            return 2
+        if not token_value:
+            error("Token is required. Provide it via --token or JIRA_PAT (legacy ATLASSIAN_TOKEN).")
+            return 2
+
+        site = normalize_site(site_value)
         output_path = Path(args.out) if args.out else get_available_filename(Path.cwd(), DEFAULT_OUTPUT_NAME)
         target_group = args.group
 
@@ -224,14 +247,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("Target group: auto-detect")
 
-        role_id = get_role_id(site, args.user, args.token, args.project, args.role)
-        actors = get_role_members(site, args.user, args.token, args.project, role_id)
+        role_id = get_role_id(site, user_value, token_value, args.project, args.role)
+        actors = get_role_members(site, user_value, token_value, args.project, role_id)
         if not target_group:
             target_group = select_target_group(actors, None, args.role, args.project)
         direct_actors = filter_direct_user_actors(actors)
 
         if not args.dry_run:
-            add_group_to_role(site, args.user, args.token, args.project, role_id, target_group)
+            add_group_to_role(site, user_value, token_value, args.project, role_id, target_group)
 
         rows: list[dict[str, str]] = []
         added_to_group = 0
@@ -249,8 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             status = "skipped"
             try:
                 if not args.dry_run:
-                    add_user_to_group(site, args.user, args.token, target_group, account_id)
-                    remove_user_from_role(site, args.user, args.token, args.project, role_id, account_id)
+                    add_user_to_group(site, user_value, token_value, target_group, account_id)
+                    remove_user_from_role(site, user_value, token_value, args.project, role_id, account_id)
                 action = "role-to-group"
                 status = "dry-run" if args.dry_run else "done"
                 added_to_group += 1
