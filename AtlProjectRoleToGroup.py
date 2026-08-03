@@ -17,6 +17,9 @@ from typing import Any
 import requests
 
 
+DEFAULT_OUTPUT_NAME = "atl_role_to_group.csv"
+
+
 ANSI_RESET = "\033[0m"
 ANSI_RED = "\033[31m"
 ANSI_YELLOW = "\033[33m"
@@ -95,6 +98,93 @@ def write_csv(rows: list[dict[str, str]], out_path: Path) -> None:
         writer.writerows(rows)
 
 
+def select_target_group(actors: list[dict[str, Any]], requested_group: str | None, role_name: str, project_key: str) -> str:
+    group_actors = [actor for actor in actors if actor.get("type") == "atlassian-group-role-actor"]
+    group_names = [actor.get("name") for actor in group_actors if actor.get("name")]
+
+    if requested_group:
+        return requested_group
+
+    if len(group_names) == 1:
+        return group_names[0]
+
+    if len(group_names) == 0:
+        raise ScriptError(
+            f"No group is currently assigned to role '{role_name}' on project {project_key}. Please specify -g/--group."
+        )
+
+    raise ScriptError(
+        f"Multiple groups assigned to role '{role_name}' on project {project_key}: {', '.join(group_names)}. Please specify -g/--group to select one."
+    )
+
+
+def filter_direct_user_actors(actors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [actor for actor in actors if actor.get("type") == "atlassian-user-role-actor"]
+
+
+def get_role_id(site: str, user: str, token: str, project_key: str, role_name: str) -> str:
+    response = request_with_retries(
+        "GET",
+        f"{site}/rest/api/3/project/{project_key}/role",
+        auth=(user, token),
+        timeout=30,
+    )
+    payload = response.json()
+    role_id = payload.get(role_name)
+    if isinstance(role_id, str) and role_id:
+        return role_id
+
+    if isinstance(payload, dict):
+        available = sorted(payload.keys())
+        if available:
+            raise ScriptError(f"Role '{role_name}' was not found. Available roles: {', '.join(available)}")
+
+    raise ScriptError(f"Role '{role_name}' was not found")
+
+
+def get_role_members(site: str, user: str, token: str, project_key: str, role_id: str) -> list[dict[str, Any]]:
+    response = request_with_retries(
+        "GET",
+        f"{site}/rest/api/3/project/{project_key}/role/{role_id}",
+        auth=(user, token),
+        timeout=30,
+    )
+    payload = response.json()
+    actors = payload.get("actors", [])
+    if isinstance(actors, list):
+        return actors
+    return []
+
+
+def add_user_to_group(site: str, user: str, token: str, group_name: str, account_id: str) -> None:
+    request_with_retries(
+        "POST",
+        f"{site}/rest/api/3/group/user?groupname={group_name}",
+        auth=(user, token),
+        json={"accountId": account_id},
+        timeout=30,
+    )
+
+
+def add_group_to_role(site: str, user: str, token: str, project_key: str, role_id: str, group_name: str) -> None:
+    request_with_retries(
+        "POST",
+        f"{site}/rest/api/3/project/{project_key}/role/{role_id}",
+        auth=(user, token),
+        json={"group": group_name},
+        timeout=30,
+    )
+
+
+def remove_user_from_role(site: str, user: str, token: str, project_key: str, role_id: str, account_id: str) -> None:
+    request_with_retries(
+        "DELETE",
+        f"{site}/rest/api/3/project/{project_key}/role/{role_id}?user={account_id}",
+        auth=(user, token),
+        timeout=30,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if not args.site or not args.user or not args.token:
@@ -103,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         site = normalize_site(args.site)
-        output_path = Path(args.out) if args.out else get_available_filename(Path.cwd(), "atl_role_to_group.csv")
+        output_path = Path(args.out) if args.out else get_available_filename(Path.cwd(), DEFAULT_OUTPUT_NAME)
         target_group = args.group
 
         if args.dry_run:
@@ -117,24 +207,63 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("Target group: auto-detect")
 
-        rows: list[dict[str, str]] = []
-        rows.append({
-            "accountId": "demo",
-            "displayName": "Demo",
-            "email": "demo@example.com",
-            "action": "noop",
-            "status": "dry-run" if args.dry_run else "prepared",
-        })
-        write_csv(rows, output_path)
+        role_id = get_role_id(site, args.user, args.token, args.project, args.role)
+        actors = get_role_members(site, args.user, args.token, args.project, role_id)
+        if not target_group:
+            target_group = select_target_group(actors, None, args.role, args.project)
+        direct_actors = filter_direct_user_actors(actors)
 
+        rows: list[dict[str, str]] = []
+        added_to_group = 0
+        removed_from_role = 0
+        skipped = 0
+        errors = 0
+
+        for actor in direct_actors:
+            account_id = actor.get("accountId")
+            if not account_id:
+                skipped += 1
+                continue
+
+            action = "skip"
+            status = "skipped"
+            try:
+                if not args.dry_run:
+                    add_user_to_group(site, args.user, args.token, target_group, account_id)
+                    add_group_to_role(site, args.user, args.token, args.project, role_id, target_group)
+                    remove_user_from_role(site, args.user, args.token, args.project, role_id, account_id)
+                action = "role-to-group"
+                status = "dry-run" if args.dry_run else "done"
+                added_to_group += 1
+                removed_from_role += 1
+            except requests.RequestException as exc:
+                error(f"Failed for account {account_id}: {exc}")
+                action = "error"
+                status = "error"
+                errors += 1
+            except ScriptError as exc:
+                error(str(exc))
+                action = "error"
+                status = "error"
+                errors += 1
+
+            rows.append({
+                "accountId": str(account_id),
+                "displayName": str(actor.get("displayName", "")),
+                "email": str(actor.get("email", "")),
+                "action": action,
+                "status": status,
+            })
+
+        write_csv(rows, output_path)
         success(f"CSV written to {output_path}")
         print("Summary")
         print("-------")
-        print("Users processed: 1")
-        print("Added to group: 0")
-        print("Removed from role: 0")
-        print("Skipped: 0")
-        print("Errors: 0")
+        print(f"Users processed: {len(direct_actors)}")
+        print(f"Added to group: {added_to_group}")
+        print(f"Removed from role: {removed_from_role}")
+        print(f"Skipped: {skipped}")
+        print(f"Errors: {errors}")
         return 0
     except ScriptError as exc:
         error(str(exc))
