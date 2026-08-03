@@ -1,0 +1,2 @@
+[console_scripts]
+atlprojectroletogroup = AtlProjectRoleToGroup:main

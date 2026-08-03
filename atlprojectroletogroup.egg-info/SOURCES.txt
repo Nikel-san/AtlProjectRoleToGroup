@@ -1,0 +1,9 @@
+AtlProjectRoleToGroup.py
+README.md
+pyproject.toml
+atlprojectroletogroup.egg-info/PKG-INFO
+atlprojectroletogroup.egg-info/SOURCES.txt
+atlprojectroletogroup.egg-info/dependency_links.txt
+atlprojectroletogroup.egg-info/entry_points.txt
+atlprojectroletogroup.egg-info/top_level.txt
+tests/test_script.py
