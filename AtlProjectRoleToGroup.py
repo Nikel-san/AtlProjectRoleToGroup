@@ -88,7 +88,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def build_headers() -> list[str]:
-    return ["accountId", "displayName", "email", "action", "status"]
+    return ["accountId", "displayName", "action", "status"]
 
 
 def write_csv(rows: list[dict[str, str]], out_path: Path) -> None:
@@ -119,7 +119,22 @@ def select_target_group(actors: list[dict[str, Any]], requested_group: str | Non
 
 
 def filter_direct_user_actors(actors: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [actor for actor in actors if actor.get("type") == "atlassian-user-role-actor"]
+    direct_actors: list[dict[str, Any]] = []
+    for actor in actors:
+        if actor.get("type") != "atlassian-user-role-actor":
+            continue
+
+        normalized_actor = dict(actor)
+        account_id = actor.get("accountId")
+        actor_user = actor.get("actorUser")
+        if not account_id and isinstance(actor_user, dict):
+            account_id = actor_user.get("accountId")
+        if account_id:
+            normalized_actor["accountId"] = account_id
+
+        direct_actors.append(normalized_actor)
+
+    return direct_actors
 
 
 def get_role_id(site: str, user: str, token: str, project_key: str, role_name: str) -> str:
@@ -130,9 +145,11 @@ def get_role_id(site: str, user: str, token: str, project_key: str, role_name: s
         timeout=30,
     )
     payload = response.json()
-    role_id = payload.get(role_name)
-    if isinstance(role_id, str) and role_id:
-        return role_id
+    role_value = payload.get(role_name)
+    if isinstance(role_value, str) and role_value:
+        if role_value.isdigit():
+            return role_value
+        return role_value.rstrip("/").rsplit("/", 1)[-1]
 
     if isinstance(payload, dict):
         available = sorted(payload.keys())
@@ -171,7 +188,7 @@ def add_group_to_role(site: str, user: str, token: str, project_key: str, role_i
         "POST",
         f"{site}/rest/api/3/project/{project_key}/role/{role_id}",
         auth=(user, token),
-        json={"group": group_name},
+        json={"group": [group_name]},
         timeout=30,
     )
 
@@ -213,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
             target_group = select_target_group(actors, None, args.role, args.project)
         direct_actors = filter_direct_user_actors(actors)
 
+        if not args.dry_run:
+            add_group_to_role(site, args.user, args.token, args.project, role_id, target_group)
+
         rows: list[dict[str, str]] = []
         added_to_group = 0
         removed_from_role = 0
@@ -230,7 +250,6 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 if not args.dry_run:
                     add_user_to_group(site, args.user, args.token, target_group, account_id)
-                    add_group_to_role(site, args.user, args.token, args.project, role_id, target_group)
                     remove_user_from_role(site, args.user, args.token, args.project, role_id, account_id)
                 action = "role-to-group"
                 status = "dry-run" if args.dry_run else "done"
@@ -250,7 +269,6 @@ def main(argv: list[str] | None = None) -> int:
             rows.append({
                 "accountId": str(account_id),
                 "displayName": str(actor.get("displayName", "")),
-                "email": str(actor.get("email", "")),
                 "action": action,
                 "status": status,
             })
